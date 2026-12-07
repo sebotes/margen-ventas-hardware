@@ -3,6 +3,11 @@ import os, tempfile
 from datetime import date, timedelta
 from decimal import Decimal as D
 
+# Las pruebas usan SIEMPRE una base temporal (DuckDB). Sin esto, un .env con DATABASE_URL las mandaría a la base real.
+# Para probar en Postgres hay que pedirlo (TESTS_EN_POSTGRES=1) y apuntar DATABASE_URL a un esquema descartable.
+if os.environ.get("TESTS_EN_POSTGRES") != "1":
+    os.environ["DATABASE_URL"] = ""
+
 import db
 import servicio as s
 
@@ -131,6 +136,63 @@ auth.desactivar(con, "ana@ejemplo.com", "admin:test")
 debe_fallar_auth("usuario desactivado no entra", auth.login, con, "ana@ejemplo.com", "una-clave-larga-123")
 chequear("login y altas quedan en auditoría",
          una("SELECT COUNT(*) n FROM auditoria WHERE accion IN ('login_ok','login_fallido','usuario_alta','usuario_baja')")["n"] >= 8)
+
+# ---- lectura de facturas (sin llamar a la API: cliente simulado) ----
+import json
+import extraer as ex
+
+chequear("CUIT válido", ex.cuit_valido("20-12345678-6"))
+chequear("CUIT inválido", not ex.cuit_valido("20-12345678-5"))
+base = {"es_factura": True, "proveedor": "Proveedor A", "cuit_emisor": "20123456786", "cuit_receptor": "30111111118",
+        "comprobante": "0001-00000123", "fecha": "2026-12-01", "neto": "1000.00", "iva": "210.00",
+        "otros_importes": None, "total": "1210.00", "observaciones": None}
+chequear("lectura sin observaciones", ex.validar(base) == [])
+chequear("total que no cierra", any("No cierra" in a for a in ex.validar({**base, "total": "1300.00"})))
+chequear("con percepciones cierra", ex.validar({**base, "otros_importes": "30.00", "total": "1240.00"}) == [])
+chequear("dato ilegible se avisa", any("No se pudo leer: neto" in a for a in ex.validar({**base, "neto": None})))
+chequear("CUIT emisor inválido", any("no es válido" in a for a in ex.validar({**base, "cuit_emisor": "20123456785"})))
+chequear("otro CUIT receptor", any("otro CUIT" in a for a in ex.validar(base, cuit_empresa="30999999990")))
+chequear("no es una factura", ex.validar({**base, "es_factura": False}) == ["La imagen no parece una factura."])
+chequear("fecha futura", any("futura" in a for a in ex.validar({**base, "fecha": "2999-01-01"})))
+
+
+class _R:  # respuesta simulada de la API
+    def __init__(self, texto, stop="end_turn"):
+        self.stop_reason = stop
+        self.content = [type("B", (), {"type": "text", "text": texto})()]
+
+
+class _Cli:
+    def __init__(self, r):
+        self.messages = type("M", (), {"create": staticmethod(lambda **k: r)})()
+
+
+chequear("extrae y parsea", ex.extraer_factura(b"x", "image/png", cliente=_Cli(_R(json.dumps(base)))) == base)
+
+
+def debe_fallar_ex(nombre, *a, **k):
+    try:
+        ex.extraer_factura(*a, **k)
+        chequear(nombre, False, "no levantó ErrorExtraccion")
+    except ex.ErrorExtraccion:
+        chequear(nombre, True)
+
+
+debe_fallar_ex("formato no admitido", b"x", "text/plain", cliente=_Cli(_R("{}")))
+debe_fallar_ex("imagen demasiado pesada", b"x" * (5 * 1024 * 1024 + 1), "image/png", cliente=_Cli(_R("{}")))
+debe_fallar_ex("respuesta que no es JSON", b"x", "image/png", cliente=_Cli(_R("no es json")))
+debe_fallar_ex("rechazo del modelo", b"x", "image/png", cliente=_Cli(_R("", stop="refusal")))
+debe_fallar_ex("respuesta cortada", b"x", "image/png", cliente=_Cli(_R("{", stop="max_tokens")))
+
+# archivo adjunto: se guarda con la compra y desaparece con ella
+cf = s.crear_compra(con, U, hoy, "Proveedor F", "F-1", "100", "21", es_prueba=True,
+                    archivo=("f.pdf", "application/pdf", b"%PDF-contenido"))
+chequear("el archivo queda guardado", bytes(una("SELECT contenido FROM compra_archivos WHERE compra_id = ?", [cf])["contenido"]) == b"%PDF-contenido")
+chequear("la auditoría anota el archivo", una("SELECT detalle FROM auditoria WHERE registro_id = ? AND accion = 'crear_compra'", [cf])["detalle"].endswith("con archivo"))
+debe_fallar("archivo de más de 10 MB", s.crear_compra, con, U, hoy, "Proveedor G", "G-1", "100", "21", es_prueba=True,
+            archivo=("g.pdf", "application/pdf", b"x" * (10 * 1024 * 1024 + 1)))
+chequear("compra rechazada no deja archivo huérfano",
+         una("SELECT COUNT(*) n FROM compra_archivos WHERE compra_id NOT IN (SELECT id FROM compras)")["n"] == 0)
 
 print("\nFALLARON:" if fallas else "\nTodo OK", fallas or "")
 raise SystemExit(1 if fallas else 0)

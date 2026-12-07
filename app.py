@@ -1,12 +1,14 @@
 """App Streamlit: margen real por venta de hardware. Las reglas viven en servicio.py."""
+import hashlib
 import os
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import streamlit as st
 
 import auth
 import db
+import extraer as ex
 import servicio as s
 
 st.set_page_config(page_title="Margen de ventas", layout="wide")
@@ -86,20 +88,71 @@ tabs = st.tabs(["Compras", "Ventas", "Asignar costo", "Stock", "Consolidar", "Al
 
 # ---------------------------------------------------------------- Compras
 with tabs[0]:
+    st.subheader("Cargar factura de compra")
+    n_up = st.session_state.setdefault("up_n", 0)
+    archivo = st.file_uploader("Subí la foto o el PDF de la factura (se lee sola; después la revisás)",
+                               type=["jpg", "jpeg", "png", "webp", "pdf"], key=f"up{n_up}")
+    avisos = []
+    if archivo is not None:
+        contenido = archivo.getvalue()
+        huella = hashlib.sha256(contenido).hexdigest()
+        if st.session_state.get("up_huella") != huella:      # se lee una sola vez por archivo
+            st.session_state["up_huella"], st.session_state["lectura"], st.session_state["lectura_error"] = huella, None, None
+            try:
+                with st.spinner("Leyendo la factura…"):
+                    lectura = ex.extraer_factura(contenido, archivo.type)
+                st.session_state["lectura"] = lectura
+                for k, v in (("c_prov", lectura.get("proveedor")), ("c_cuit", lectura.get("cuit_emisor")),
+                             ("c_comp", lectura.get("comprobante"))):
+                    st.session_state[k] = v or ""
+                try:
+                    st.session_state["c_fecha"] = datetime.strptime(lectura["fecha"], "%Y-%m-%d").date()
+                except (KeyError, TypeError, ValueError):
+                    pass
+                for k, campo in (("c_neto", "neto"), ("c_iva", "iva")):
+                    try:
+                        st.session_state[k] = float(ex._dec(lectura.get(campo)) or 0)
+                    except (TypeError, ValueError):
+                        st.session_state[k] = 0.0
+            except ex.ErrorExtraccion as e:
+                st.session_state["lectura_error"] = str(e)
+        if st.session_state.get("lectura_error"):
+            st.error(st.session_state["lectura_error"])
+        elif st.session_state.get("lectura"):
+            avisos = ex.validar(st.session_state["lectura"], os.environ.get("CUIT_EMPRESA"))
+            if avisos:
+                st.warning("Revisá estos puntos antes de guardar:\n\n" + "\n".join(f"- {a}" for a in avisos))
+            else:
+                st.info("Lectura sin observaciones. Igual, confirmá los datos contra la factura.")
+        if archivo.type in ex.IMAGENES:
+            st.image(contenido, width=320)
     with st.form("compra", clear_on_submit=True):
-        st.subheader("Cargar factura de compra")
         c = st.columns(4)
-        f_fecha = c[0].date_input("Fecha", value=date.today())
-        f_prov = c[1].text_input("Proveedor")
-        f_cuit = c[2].text_input("CUIT (opcional)")
-        f_comp = c[3].text_input("Nº de comprobante")
+        f_fecha = c[0].date_input("Fecha", key="c_fecha")
+        f_prov = c[1].text_input("Proveedor", key="c_prov")
+        f_cuit = c[2].text_input("CUIT (opcional)", key="c_cuit")
+        f_comp = c[3].text_input("Nº de comprobante", key="c_comp")
         c = st.columns(3)
-        f_neto = c[0].number_input("Neto", min_value=0.0, step=0.01, format="%.2f")
-        f_iva = c[1].number_input("IVA", min_value=0.0, step=0.01, format="%.2f")
-        f_nota = c[2].text_input("Nota (opcional)")
+        f_neto = c[0].number_input("Neto", min_value=0.0, step=0.01, format="%.2f", key="c_neto")
+        f_iva = c[1].number_input("IVA", min_value=0.0, step=0.01, format="%.2f", key="c_iva")
+        f_nota = c[2].text_input("Nota (opcional)", key="c_nota")
+        f_ok = st.checkbox("Revisé los datos contra la factura", key="c_ok") if archivo is not None else True
         if st.form_submit_button("Guardar compra"):
-            accion("Compra guardada.", s.crear_compra, f_fecha, f_prov, f_comp, f_neto, f_iva,
-                   cuit=f_cuit, nota=f_nota, es_prueba=prueba)
+            if not f_ok:
+                st.error("Marcá que revisaste los datos contra la factura.")
+            else:
+                try:
+                    s.crear_compra(con, user, f_fecha, f_prov, f_comp, f_neto, f_iva, cuit=f_cuit, nota=f_nota,
+                                   es_prueba=prueba,
+                                   archivo=(archivo.name, archivo.type, archivo.getvalue()) if archivo is not None else None)
+                except s.ErrorRegla as e:
+                    st.error(str(e))
+                else:
+                    st.session_state["up_n"] += 1
+                    for k in ("up_huella", "lectura", "lectura_error"):
+                        st.session_state.pop(k, None)
+                    st.session_state["flash"] = "Compra guardada."
+                    st.rerun()
     st.dataframe(consulta("""SELECT fecha, proveedor, comprobante, neto, iva, asignado, sin_asignar, estado
                              FROM v_compras_estado WHERE es_prueba = ? ORDER BY fecha DESC, proveedor"""),
                  width='stretch', hide_index=True)

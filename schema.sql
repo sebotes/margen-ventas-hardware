@@ -41,6 +41,15 @@ CREATE TABLE IF NOT EXISTS compras (
     UNIQUE (proveedor, comprobante)
 );
 
+-- Respaldo de la factura (foto o PDF) de cada compra.
+CREATE TABLE IF NOT EXISTS compra_archivos (
+    compra_id  TEXT PRIMARY KEY REFERENCES compras(id),
+    nombre     TEXT NOT NULL,
+    tipo_mime  TEXT NOT NULL,
+    contenido  BYTEA NOT NULL,
+    creado_el  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Destino del costo de una compra: una venta o STOCK. Una compra puede repartirse en varias filas.
 CREATE TABLE IF NOT EXISTS asignaciones (
     id         TEXT PRIMARY KEY,

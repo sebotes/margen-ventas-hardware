@@ -42,7 +42,12 @@ def _chequear_fecha(fecha, es_prueba):
         raise ErrorRegla(f"El control real arranca el {FECHA_CORTE:%d/%m/%Y}; antes de esa fecha solo en modo prueba.")
 
 
-def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=None, nota=None, es_prueba=False):
+MAX_ARCHIVO = 10 * 1024 * 1024
+
+
+def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=None, nota=None, es_prueba=False,
+                 archivo=None):
+    """archivo: (nombre, tipo_mime, bytes) de la factura; se guarda junto con la compra o no se guarda nada."""
     proveedor, comprobante = (proveedor or "").strip(), (comprobante or "").strip()
     if not proveedor or not comprobante:
         raise ErrorRegla("Toda compra lleva proveedor y número de comprobante.")
@@ -50,6 +55,8 @@ def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=No
     if neto <= 0 or iva < 0:
         raise ErrorRegla("El neto debe ser mayor a cero y el IVA no puede ser negativo.")
     _chequear_fecha(fecha, es_prueba)
+    if archivo is not None and len(archivo[2]) > MAX_ARCHIVO:
+        raise ErrorRegla("El archivo de la factura pesa más de 10 MB.")
     cid = _id("cpr")
     with con.transaccion():
         if con.filas("SELECT 1 FROM compras WHERE proveedor = ? AND comprobante = ?", [proveedor, comprobante]):
@@ -58,7 +65,11 @@ def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=No
                        es_prueba, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     [cid, fecha, proveedor, cuit or None, comprobante, neto, iva, neto + iva, nota or None,
                      es_prueba, usuario])
-        _auditar(con, usuario, "crear_compra", "compras", cid, f"{proveedor} {comprobante} neto {neto}")
+        if archivo is not None:
+            con.execute("INSERT INTO compra_archivos (compra_id, nombre, tipo_mime, contenido) VALUES (?,?,?,?)",
+                        [cid, archivo[0], archivo[1], archivo[2]])
+        _auditar(con, usuario, "crear_compra", "compras", cid,
+                 f"{proveedor} {comprobante} neto {neto}" + (" con archivo" if archivo is not None else ""))
     return cid
 
 

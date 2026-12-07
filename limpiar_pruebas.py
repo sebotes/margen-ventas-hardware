@@ -10,6 +10,7 @@ PASOS = [
     ("stock_entradas", "compra_id IN (SELECT id FROM compras WHERE es_prueba)"),
     ("asignaciones", "compra_id IN (SELECT id FROM compras WHERE es_prueba) OR venta_id IN (SELECT id FROM ventas WHERE es_prueba)"),
     ("ventas", "es_prueba"),
+    ("compra_archivos", "compra_id IN (SELECT id FROM compras WHERE es_prueba)"),
     ("compras", "es_prueba"),
     ("productos", "es_prueba AND id NOT IN (SELECT producto_id FROM stock_entradas)"),
 ]

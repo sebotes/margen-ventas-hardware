@@ -8,10 +8,22 @@ CREATE TABLE IF NOT EXISTS productos (
     es_prueba   BOOLEAN NOT NULL DEFAULT FALSE
 );
 
+-- Clientes: copia de los de Wispro (los carga sincronizar_clientes.py). Una venta solo se carga a un cliente de esta tabla.
+CREATE TABLE IF NOT EXISTS clientes (
+    id              TEXT PRIMARY KEY,        -- id del cliente en Wispro
+    nombre          TEXT NOT NULL,
+    cuit            TEXT,
+    email           TEXT,
+    zona            TEXT,
+    activo          BOOLEAN NOT NULL DEFAULT TRUE,   -- FALSE: ya no viene de Wispro (baja, otra zona, "no usar")
+    sincronizado_el TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS ventas (
     id             TEXT PRIMARY KEY,         -- código de trabajo: V2027-0001 (VP... si es prueba)
     fecha          DATE NOT NULL,
-    cliente        TEXT NOT NULL,
+    cliente        TEXT NOT NULL,            -- nombre del cliente al momento de la venta
+    cliente_id     TEXT REFERENCES clientes(id),
     descripcion    TEXT,
     neto           NUMERIC(14,2) NOT NULL,
     facturacion    TEXT NOT NULL DEFAULT 'abierta' CHECK (facturacion IN ('abierta', 'facturada')),

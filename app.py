@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 import auth
+import clientes
 import db
 import extraer as ex
 import servicio as s
@@ -173,11 +174,17 @@ with tabs[0]:
 
 # ---------------------------------------------------------------- Ventas
 with tabs[1]:
+    _sync = clientes.ultima_sincronizacion(con)
+    st.caption(f"Clientes de Wispro (zonas Sequre y Hosting) sincronizados: {_sync:%d/%m/%Y %H:%M}" if _sync
+               else "Todavía no hay clientes sincronizados desde Wispro: no se pueden cargar ventas.")
     with st.form("venta", clear_on_submit=True):
         st.subheader("Nueva venta (con hardware)")
         c = st.columns(4)
         v_fecha = c[0].date_input("Fecha", value=date.today(), key="vf")
-        v_cli = c[1].text_input("Cliente")
+        lista_cli = clientes.activos(con)
+        v_cli = c[1].selectbox("Cliente (de Wispro)", [x["id"] for x in lista_cli], index=None,
+                               format_func=lambda i: next(x["nombre"] for x in lista_cli if x["id"] == i),
+                               placeholder="Elegí un cliente" if lista_cli else "Sin clientes: falta sincronizar")
         v_desc = c[2].text_input("Descripción")
         v_neto = c[3].number_input("Neto (precio sin IVA)", min_value=0.0, step=0.01, format="%.2f", key="vn")
         c = st.columns(2)

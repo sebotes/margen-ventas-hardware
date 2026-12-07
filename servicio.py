@@ -77,11 +77,17 @@ def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=No
     return cid
 
 
-def crear_venta(con, usuario, fecha, cliente, neto, descripcion=None, factura_tipo=None, factura_numero=None,
+def crear_venta(con, usuario, fecha, cliente_id, neto, descripcion=None, factura_tipo=None, factura_numero=None,
                 es_prueba=False):
-    cliente = (cliente or "").strip()
-    if not cliente:
+    """cliente_id: id del cliente en Wispro. Si no está en la tabla de clientes (o ya no está activo), no se carga."""
+    if not cliente_id:
         raise ErrorRegla("La venta necesita cliente.")
+    fila = con.filas("SELECT nombre, activo FROM clientes WHERE id = ?", [cliente_id])
+    if not fila:
+        raise ErrorRegla("Ese cliente no está cargado en Wispro. Dalo de alta en Wispro y sincronizá los clientes.")
+    if not fila[0]["activo"]:
+        raise ErrorRegla("Ese cliente ya no figura como activo en Wispro (baja, otra zona o marcado \"no usar\").")
+    cliente = fila[0]["nombre"]
     neto = dinero(neto)
     if neto <= 0:
         raise ErrorRegla("El neto debe ser mayor a cero.")
@@ -91,9 +97,9 @@ def crear_venta(con, usuario, fecha, cliente, neto, descripcion=None, factura_ti
         pref = ("VP" if es_prueba else "V") + str(fecha.year)
         n = con.filas("SELECT COUNT(*) AS n FROM ventas WHERE id LIKE ?", [pref + "-%"])[0]["n"] + 1
         vid = f"{pref}-{n:04d}"
-        con.execute("""INSERT INTO ventas (id, fecha, cliente, descripcion, neto, facturacion, factura_tipo,
-                       factura_numero, es_prueba, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                    [vid, fecha, cliente, descripcion or None, neto, "facturada" if facturada else "abierta",
+        con.execute("""INSERT INTO ventas (id, fecha, cliente, cliente_id, descripcion, neto, facturacion, factura_tipo,
+                       factura_numero, es_prueba, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    [vid, fecha, cliente, cliente_id, descripcion or None, neto, "facturada" if facturada else "abierta",
                      factura_tipo if facturada else None, factura_numero or None, es_prueba, usuario])
         _auditar(con, usuario, "crear_venta", "ventas", vid, f"{cliente} neto {neto}")
     return vid

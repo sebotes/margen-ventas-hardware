@@ -47,3 +47,6 @@ Después de aplicar el esquema (`python3 aplicar_schema.py`), los usuarios se cr
 ## Seguridad
 
 La app no incluye datos ni claves. La protección depende del login, del bloqueo de intentos, de la auditoría y de que las claves vivan solo en variables de entorno. No hay segundo factor ni roles: quien entra puede hacer todo.
+
+## Clientes de Wispro
+Las ventas solo se cargan a clientes de Wispro (zonas Clientes Sequre y Clientes Hosting). `python3 sincronizar_clientes.py` muestra los cambios; con `--aplicar` los carga. Solo lee de Wispro (GET) y el token nunca va en la app. Un cliente nuevo se da de alta en Wispro y después se sincroniza.

@@ -9,6 +9,8 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 def aplicar(con):
     with con.transaccion():          # en Postgres el DDL es transaccional: o se aplica todo o nada
         con.execute(open(os.path.join(AQUI, "schema.sql"), encoding="utf-8").read())
+        if con.kind == "pg":   # bases creadas antes de la tabla de clientes
+            con.execute("ALTER TABLE ventas ADD COLUMN IF NOT EXISTS cliente_id TEXT REFERENCES clientes(id)")
 
 
 if __name__ == "__main__":

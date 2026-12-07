@@ -10,12 +10,16 @@ if os.environ.get("TESTS_EN_POSTGRES") != "1":
 
 import db
 import servicio as s
+import clientes as cl
 
 ruta = os.path.join(tempfile.mkdtemp(), "t.duckdb")
 con = db.conectar(ruta_dev=ruta)
 U = "test@ejemplo.local"
 hoy = date.today()
 fallas = []
+cl.sincronizar(con, [{"id": f"W{i}", "nombre": n, "cuit": None, "email": None, "zona": "Clientes Sequre"}
+                     for i, n in enumerate(["Cliente Uno", "Cliente Dos", "Cliente Tres", "Real", "Reciente", "Vieja", "C"], 1)])
+CID = {r["nombre"]: r["id"] for r in con.filas("SELECT id, nombre FROM clientes")}
 
 
 def chequear(nombre, cond, extra=""):
@@ -38,7 +42,7 @@ def una(sql, p=()):
 
 # 1. compra directa a una venta, margen exacto
 c1 = s.crear_compra(con, U, hoy, "Proveedor A", "A-0001-1", "100000.00", "21000.00", es_prueba=True)
-v1 = s.crear_venta(con, U, hoy, "Cliente Uno", "130000.50", es_prueba=True)
+v1 = s.crear_venta(con, U, hoy, CID["Cliente Uno"], "130000.50", es_prueba=True)
 chequear("código de venta de prueba", v1.startswith("VP"), v1)
 s.asignar_a_venta(con, U, c1, v1, "100000.00")
 m = una("SELECT * FROM v_margen_venta WHERE id = ?", [v1])
@@ -52,8 +56,8 @@ debe_fallar("factura duplicada", s.crear_compra, con, U, hoy, "Proveedor A", "A-
 debe_fallar("compra sin comprobante", s.crear_compra, con, U, hoy, "X", "", "1", "0", es_prueba=True)
 
 # 3. fecha de corte
-debe_fallar("antes del corte en modo real", s.crear_venta, con, U, date(2026, 12, 10), "C", "100")
-debe_fallar("mezcla prueba/real", s.asignar_a_venta, con, U, c1, s.crear_venta(con, U, date(2027, 1, 5), "Real", "100"), "1")
+debe_fallar("antes del corte en modo real", s.crear_venta, con, U, date(2026, 12, 10), CID["C"], "100")
+debe_fallar("mezcla prueba/real", s.asignar_a_venta, con, U, c1, s.crear_venta(con, U, date(2027, 1, 5), CID["Real"], "100"), "1")
 
 # 4. stock por factura abierta, más vieja primero, costo de la factura
 cA = s.crear_compra(con, U, hoy - timedelta(days=10), "Proveedor B", "B-1", "10000", "2100", es_prueba=True)
@@ -63,7 +67,7 @@ s.ingresar_a_stock(con, U, cB, [("mouse logitech m170", "5", "1200")])
 chequear("productos normalizados (uno solo)", una("SELECT COUNT(*) n FROM productos")["n"] == 1)
 chequear("el nombre del producto queda en mayúsculas", una("SELECT nombre FROM productos")["nombre"] == "MOUSE LOGITECH M170")
 chequear("compra de stock abierta", una("SELECT estado FROM v_compras_estado WHERE id=?", [cA])["estado"] == "stock_abierto")
-v2 = s.crear_venta(con, U, hoy, "Cliente Dos", "20000", es_prueba=True)
+v2 = s.crear_venta(con, U, hoy, CID["Cliente Dos"], "20000", es_prueba=True)
 partes = s.salida_stock(con, U, v2, "Mouse Logitech M170", "12")
 m2 = una("SELECT * FROM v_margen_venta WHERE id = ?", [v2])
 chequear("FIFO: 10 a 1000 + 2 a 1200 = 12400", m2["costo_stock"] == D("12400.00"), m2["costo_stock"])
@@ -80,7 +84,7 @@ debe_fallar("stock mayor al neto de la compra", s.ingresar_a_stock, con, U, cC, 
 chequear("sin asignaciones a medias", una("SELECT COUNT(*) n FROM asignaciones WHERE compra_id=?", [cC])["n"] == 0)
 
 # 6. consolidar: acto explícito
-v3 = s.crear_venta(con, U, hoy, "Cliente Tres", "500", es_prueba=True)
+v3 = s.crear_venta(con, U, hoy, CID["Cliente Tres"], "500", es_prueba=True)
 debe_fallar("consolidar sin costo", s.consolidar_venta, con, U, v3)
 s.consolidar_venta(con, U, v1)
 chequear("venta consolidada", una("SELECT estado_consolidacion e FROM v_margen_venta WHERE id=?", [v1])["e"] == "consolidada")
@@ -88,8 +92,8 @@ debe_fallar("consolidar dos veces", s.consolidar_venta, con, U, v1)
 debe_fallar("asignar a venta consolidada", s.asignar_a_venta, con, U, cC, v1, "1")
 
 # 7. regla de los 15 días
-va = s.crear_venta(con, U, hoy - timedelta(days=5), "Reciente", "100", es_prueba=True)
-vb = s.crear_venta(con, U, hoy - timedelta(days=20), "Vieja", "100", es_prueba=True)
+va = s.crear_venta(con, U, hoy - timedelta(days=5), CID["Reciente"], "100", es_prueba=True)
+vb = s.crear_venta(con, U, hoy - timedelta(days=20), CID["Vieja"], "100", es_prueba=True)
 est = {r["id"]: r["estado_consolidacion"] for r in con.filas("SELECT id, estado_consolidacion FROM v_margen_venta")}
 chequear("venta de 5 días: pendiente de compra", est[va] == "pendiente_de_compra")
 chequear("venta de 20 días: sin compra", est[vb] == "sin_compra")
@@ -228,6 +232,17 @@ chequear("el stock conserva las 3 unidades", una("SELECT saldo FROM v_stock_sald
 # compra con diferencia (flete): lo no asignado queda a la vista
 cf2 = s.crear_compra(con, U, hoy, "Proveedor L", "L-1", "1100", "231", es_prueba=True, items=[("Mouse", 1, "1000")])
 chequear("la diferencia por flete queda sin asignar", una("SELECT sin_asignar FROM v_compras_estado WHERE id = ?", [cf2])["sin_asignar"] == D("100"))
+
+# ---- clientes de Wispro: no se vende a quien no esté cargado ----
+debe_fallar("cliente inexistente en Wispro", s.crear_venta, con, U, hoy, "W999", "100", es_prueba=True)
+debe_fallar("venta sin cliente", s.crear_venta, con, U, hoy, "", "100", es_prueba=True)
+r1 = cl.sincronizar(con, [{"id": "W1", "nombre": "Cliente Uno SA", "zona": "Clientes Hosting"}])
+chequear("sincronizar: nombre actualizado, el resto de baja", r1["vigentes"] == 1 and r1["bajas"] == 6, str(r1))
+chequear("la venta guarda el nombre del cliente", una("SELECT cliente_id FROM ventas WHERE id = ?", [v1])["cliente_id"] == "W1")
+debe_fallar("cliente dado de baja", s.crear_venta, con, U, hoy, "W2", "100", es_prueba=True)
+debe_fallar("clientes repetidos al sincronizar", cl.sincronizar, con, [{"id": "X", "nombre": "a"}, {"id": "X", "nombre": "b"}])
+cl.sincronizar(con, [{"id": "W1", "nombre": "Cliente Uno SA"}, {"id": "W2", "nombre": "Cliente Dos"}])
+chequear("cliente reactivado vuelve a poder venderse", s.crear_venta(con, U, hoy, "W2", "100", es_prueba=True) is not None)
 
 print("\nFALLARON:" if fallas else "\nTodo OK", fallas or "")
 raise SystemExit(1 if fallas else 0)

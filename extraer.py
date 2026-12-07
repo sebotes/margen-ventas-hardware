@@ -30,9 +30,14 @@ ESQUEMA = {
         "otros_importes": _NULL_STR,
         "total": _NULL_STR,
         "observaciones": _NULL_STR,
+        "items": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"descripcion": {"type": "string"}, "cantidad": {"type": "string"},
+                           "costo_unitario": {"type": "string"}},
+            "required": ["descripcion", "cantidad", "costo_unitario"], "additionalProperties": False}},
     },
     "required": ["es_factura", "proveedor", "cuit_emisor", "cuit_receptor", "comprobante", "fecha", "neto",
-                 "iva", "otros_importes", "total", "observaciones"],
+                 "iva", "otros_importes", "total", "observaciones", "items"],
     "additionalProperties": False,
 }
 
@@ -45,6 +50,11 @@ Reglas:
 - Importes: texto con punto decimal, sin separador de miles ni símbolo de moneda, por ejemplo 123456.78.
 - neto: importe neto gravado (suma de los netos gravados si hay varias alícuotas). iva: suma de todo el IVA discriminado.
   otros_importes: percepciones, impuestos internos, no gravado o exento, si los hay (suma). total: importe total impreso.
+- items: un elemento por renglón de producto de la factura, en el mismo orden. descripcion tal como figura (con marca y
+  modelo si los trae). cantidad: unidades del renglón. costo_unitario: precio unitario NETO del renglón, antes de IVA y
+  ya con la bonificación del renglón si la tiene (es decir, el importe neto del renglón dividido la cantidad).
+  No incluyas como ítems fletes, seguros, descuentos globales ni impuestos: esos no son productos. Si no se ven los
+  renglones, items = [].
 - Si la imagen no es una factura, es_factura = false y el resto null.
 - observaciones: solo si algo es dudoso (borroso, cortado, varias alícuotas, tachaduras); si no, null."""
 
@@ -106,6 +116,18 @@ def validar(datos, cuit_empresa=None):
                 avisos.append(f"La fecha leída ({f}) es futura.")
         except ValueError:
             avisos.append(f"La fecha leída ({f}) no tiene formato válido.")
+    items, suma = datos.get("items") or [], Decimal("0")
+    for it in items:
+        c, u = _dec(it.get("cantidad")), _dec(it.get("costo_unitario"))
+        if c is None or u is None or c <= 0 or u < 0:
+            avisos.append(f"Revisá el ítem «{it.get('descripcion', '')}»: cantidad o costo unitario no válidos.")
+        else:
+            suma += c * u
+    if not items:
+        avisos.append("No se leyeron ítems: sin ellos la compra no entra a stock con costo por unidad.")
+    elif neto is not None and abs(suma - neto) > Decimal("0.01") * max(len(items), 1):
+        avisos.append(f"Los ítems suman {suma.quantize(Decimal('0.01'))} y el neto es {neto}: "
+                      "la diferencia (flete, descuento global o un renglón mal leído) queda sin asignar.")
     if datos.get("observaciones"):
         avisos.append(f"Nota de la lectura: {datos['observaciones']}")
     return avisos

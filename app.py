@@ -109,6 +109,12 @@ with tabs[0]:
                     st.session_state["c_fecha"] = datetime.strptime(lectura["fecha"], "%Y-%m-%d").date()
                 except (KeyError, TypeError, ValueError):
                     pass
+                filas = []
+                for it in lectura.get("items") or []:
+                    c, u = ex._dec(it.get("cantidad")), ex._dec(it.get("costo_unitario"))
+                    filas.append({"producto": it.get("descripcion", ""), "cantidad": float(c or 0),
+                                  "costo_unitario": float(u or 0)})
+                st.session_state["items_df"] = pd.DataFrame(filas or [{"producto": "", "cantidad": 1.0, "costo_unitario": 0.0}])
                 for k, campo in (("c_neto", "neto"), ("c_iva", "iva")):
                     try:
                         st.session_state[k] = float(ex._dec(lectura.get(campo)) or 0)
@@ -136,22 +142,30 @@ with tabs[0]:
         f_neto = c[0].number_input("Neto", min_value=0.0, step=0.01, format="%.2f", key="c_neto")
         f_iva = c[1].number_input("IVA", min_value=0.0, step=0.01, format="%.2f", key="c_iva")
         f_nota = c[2].text_input("Nota (opcional)", key="c_nota")
+        st.caption("Ítems de la factura (producto, cantidad y costo unitario neto). Con ítems la compra entra sola a Stock; "
+                   "sin ítems queda como compra sin destino, para asignarla a una venta.")
+        base_items = st.session_state.get("items_df", pd.DataFrame({"producto": [""], "cantidad": [1.0], "costo_unitario": [0.0]}))
+        tabla_items = st.data_editor(base_items, num_rows="dynamic", width='stretch',
+                                     key=f"c_items_{st.session_state.get('up_huella', 'manual')[:10]}")
         f_ok = st.checkbox("Revisé los datos contra la factura", key="c_ok") if archivo is not None else True
         if st.form_submit_button("Guardar compra"):
             if not f_ok:
                 st.error("Marcá que revisaste los datos contra la factura.")
             else:
                 try:
+                    items = [(r.producto, r.cantidad, r.costo_unitario) for r in tabla_items.itertuples()
+                             if str(r.producto).strip()]
                     s.crear_compra(con, user, f_fecha, f_prov, f_comp, f_neto, f_iva, cuit=f_cuit, nota=f_nota,
-                                   es_prueba=prueba,
+                                   es_prueba=prueba, items=items or None,
                                    archivo=(archivo.name, archivo.type, archivo.getvalue()) if archivo is not None else None)
                 except s.ErrorRegla as e:
                     st.error(str(e))
                 else:
                     st.session_state["up_n"] += 1
-                    for k in ("up_huella", "lectura", "lectura_error"):
+                    for k in ("up_huella", "lectura", "lectura_error", "items_df"):
                         st.session_state.pop(k, None)
-                    st.session_state["flash"] = "Compra guardada."
+                    st.session_state["flash"] = ("Compra guardada y entrada a Stock." if items else
+                                                 "Compra guardada (sin ítems: queda sin destino).")
                     st.rerun()
     st.dataframe(consulta("""SELECT fecha, proveedor, comprobante, neto, iva, asignado, sin_asignar, estado
                              FROM v_compras_estado WHERE es_prueba = ? ORDER BY fecha DESC, proveedor"""),

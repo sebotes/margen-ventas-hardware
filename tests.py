@@ -145,7 +145,8 @@ chequear("CUIT válido", ex.cuit_valido("20-12345678-6"))
 chequear("CUIT inválido", not ex.cuit_valido("20-12345678-5"))
 base = {"es_factura": True, "proveedor": "Proveedor A", "cuit_emisor": "20123456786", "cuit_receptor": "30111111118",
         "comprobante": "0001-00000123", "fecha": "2026-12-01", "neto": "1000.00", "iva": "210.00",
-        "otros_importes": None, "total": "1210.00", "observaciones": None}
+        "otros_importes": None, "total": "1210.00", "observaciones": None,
+        "items": [{"descripcion": "Memoria DDR4 8GB", "cantidad": "2", "costo_unitario": "500.00"}]}
 chequear("lectura sin observaciones", ex.validar(base) == [])
 chequear("total que no cierra", any("No cierra" in a for a in ex.validar({**base, "total": "1300.00"})))
 chequear("con percepciones cierra", ex.validar({**base, "otros_importes": "30.00", "total": "1240.00"}) == [])
@@ -193,6 +194,39 @@ debe_fallar("archivo de más de 10 MB", s.crear_compra, con, U, hoy, "Proveedor 
             archivo=("g.pdf", "application/pdf", b"x" * (10 * 1024 * 1024 + 1)))
 chequear("compra rechazada no deja archivo huérfano",
          una("SELECT COUNT(*) n FROM compra_archivos WHERE compra_id NOT IN (SELECT id FROM compras)")["n"] == 0)
+
+# ---- ítems de la factura: la compra entra a stock en el mismo paso ----
+chequear("ítems que suman el neto: sin avisos", ex.validar(base) == [])
+chequear("sin ítems se avisa", any("No se leyeron ítems" in a for a in ex.validar({**base, "items": []})))
+chequear("ítems que no suman el neto se avisan",
+         any("suman" in a for a in ex.validar({**base, "items": [{"descripcion": "x", "cantidad": "1", "costo_unitario": "900"}]})))
+chequear("ítem con cantidad inválida", any("Revisá el ítem" in a for a in
+         ex.validar({**base, "items": [{"descripcion": "x", "cantidad": "0", "costo_unitario": "1000"}]})))
+
+ci = s.crear_compra(con, U, hoy, "Proveedor H", "H-1", "1000", "210", es_prueba=True,
+                    items=[("Memoria DDR4 8GB", 2, "500.00")])
+chequear("la compra con ítems queda consolidada o con stock", una("SELECT estado FROM v_compras_estado WHERE id = ?", [ci])["estado"] in ("stock_abierto", "consolidada"))
+chequear("los ítems se ven en stock", una("SELECT saldo FROM v_stock_saldo WHERE compra_id = ?", [ci])["saldo"] == D("2"))
+chequear("el costo unitario queda por ítem", una("SELECT costo_unitario FROM v_stock_saldo WHERE compra_id = ?", [ci])["costo_unitario"] == D("500"))
+
+antes = una("SELECT COUNT(*) n FROM compras")["n"]
+debe_fallar("ítems que superan el neto no guardan nada", s.crear_compra, con, U, hoy, "Proveedor I", "I-1", "1000", "210",
+            es_prueba=True, items=[("Memoria", 1, "5000")])
+chequear("sin restos tras el fallo", una("SELECT COUNT(*) n FROM compras")["n"] == antes)
+debe_fallar("ítem inválido no guarda nada", s.crear_compra, con, U, hoy, "Proveedor J", "J-1", "1000", "210",
+            es_prueba=True, items=[("Memoria", 0, "100")])
+chequear("sin restos tras ítem inválido", una("SELECT COUNT(*) n FROM compras")["n"] == antes)
+
+# redondeo: 3 unidades de 85156.17 = 255468.51 contra un neto de 255468.50 no debe rechazarse ni dejar la compra excedida
+cr = s.crear_compra(con, U, hoy, "Proveedor K", "K-1", "255468.50", "53648.39", es_prueba=True,
+                    items=[("Memoria DDR4 8GB", 3, "85156.17")])
+fila = una("SELECT estado, sin_asignar FROM v_compras_estado WHERE id = ?", [cr])
+chequear("redondeo de centavos no deja la compra excedida", fila["estado"] != "excedida" and fila["sin_asignar"] >= 0, str(fila))
+chequear("el stock conserva las 3 unidades", una("SELECT saldo FROM v_stock_saldo WHERE compra_id = ?", [cr])["saldo"] == D("3"))
+
+# compra con diferencia (flete): lo no asignado queda a la vista
+cf2 = s.crear_compra(con, U, hoy, "Proveedor L", "L-1", "1100", "231", es_prueba=True, items=[("Mouse", 1, "1000")])
+chequear("la diferencia por flete queda sin asignar", una("SELECT sin_asignar FROM v_compras_estado WHERE id = ?", [cf2])["sin_asignar"] == D("100"))
 
 print("\nFALLARON:" if fallas else "\nTodo OK", fallas or "")
 raise SystemExit(1 if fallas else 0)

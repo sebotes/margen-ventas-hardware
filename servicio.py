@@ -46,8 +46,9 @@ MAX_ARCHIVO = 10 * 1024 * 1024
 
 
 def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=None, nota=None, es_prueba=False,
-                 archivo=None):
-    """archivo: (nombre, tipo_mime, bytes) de la factura; se guarda junto con la compra o no se guarda nada."""
+                 archivo=None, items=None):
+    """archivo: (nombre, tipo_mime, bytes) de la factura. items: lista de (producto, cantidad, costo_unitario);
+    si vienen, la compra entra a stock en el mismo paso. Todo se guarda junto o no se guarda nada."""
     proveedor, comprobante = (proveedor or "").strip(), (comprobante or "").strip()
     if not proveedor or not comprobante:
         raise ErrorRegla("Toda compra lleva proveedor y número de comprobante.")
@@ -57,6 +58,7 @@ def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=No
     _chequear_fecha(fecha, es_prueba)
     if archivo is not None and len(archivo[2]) > MAX_ARCHIVO:
         raise ErrorRegla("El archivo de la factura pesa más de 10 MB.")
+    lineas, total_items = _preparar_items(items) if items else (None, None)
     cid = _id("cpr")
     with con.transaccion():
         if con.filas("SELECT 1 FROM compras WHERE proveedor = ? AND comprobante = ?", [proveedor, comprobante]):
@@ -65,6 +67,8 @@ def crear_compra(con, usuario, fecha, proveedor, comprobante, neto, iva, cuit=No
                        es_prueba, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     [cid, fecha, proveedor, cuit or None, comprobante, neto, iva, neto + iva, nota or None,
                      es_prueba, usuario])
+        if lineas:
+            _insertar_stock(con, usuario, cid, es_prueba, lineas, total_items, neto)
         if archivo is not None:
             con.execute("INSERT INTO compra_archivos (compra_id, nombre, tipo_mime, contenido) VALUES (?,?,?,?)",
                         [cid, archivo[0], archivo[1], archivo[2]])
@@ -142,8 +146,8 @@ def asignar_a_venta(con, usuario, compra_id, venta_id, monto):
     return aid
 
 
-def ingresar_a_stock(con, usuario, compra_id, items):
-    """items: lista de (producto, cantidad, costo_unitario). La suma debe entrar en lo que queda sin asignar."""
+def _preparar_items(items):
+    """items: lista de (producto, cantidad, costo_unitario). Devuelve (líneas normalizadas, total)."""
     if not items:
         raise ErrorRegla("Cargá al menos un ítem.")
     lineas = []
@@ -152,22 +156,40 @@ def ingresar_a_stock(con, usuario, compra_id, items):
         if c <= 0 or u < 0:
             raise ErrorRegla("Cantidad mayor a cero y costo unitario sin signo negativo.")
         lineas.append((nombre_producto(prod), c, u))
-    total = sum((dinero(c * u) for _, c, u in lineas), Decimal("0"))
+    return lineas, sum((dinero(c * u) for _, c, u in lineas), Decimal("0"))
+
+
+def _tolerancia_items(lineas):
+    """El costo unitario tiene 2 decimales, así que cada línea puede redondear hasta un centavo."""
+    return max(TOLERANCIA, Decimal("0.01") * len(lineas))
+
+
+def _insertar_stock(con, usuario, compra_id, es_prueba, lineas, total, sin_asignar):
+    """Dentro de una transacción abierta: ingresa las líneas a stock y asigna a STOCK hasta lo que quedaba sin asignar."""
+    if total <= 0:
+        raise ErrorRegla("El monto debe ser mayor a cero.")
+    if total > Decimal(sin_asignar) + _tolerancia_items(lineas):
+        raise ErrorRegla(f"Solo quedan {Decimal(sin_asignar):.2f} sin asignar de esa compra.")
+    monto = min(total, Decimal(sin_asignar))      # un redondeo de centavos nunca deja la compra "excedida"
+    aid = _id("asg")
+    con.execute("""INSERT INTO asignaciones (id, compra_id, destino, venta_id, monto_neto, creado_por)
+                   VALUES (?,?,?,?,?,?)""", [aid, compra_id, "stock", None, monto, usuario])
+    for nombre, c, u in lineas:
+        p = con.filas("SELECT id FROM productos WHERE nombre = ?", [nombre])
+        pid = p[0]["id"] if p else _id("prd")
+        if not p:
+            con.execute("INSERT INTO productos (id, nombre, es_prueba) VALUES (?,?,?)", [pid, nombre, es_prueba])
+        con.execute("""INSERT INTO stock_entradas (id, compra_id, producto_id, cantidad, costo_unitario, creado_por)
+                       VALUES (?,?,?,?,?,?)""", [_id("ent"), compra_id, pid, c, u, usuario])
+    _auditar(con, usuario, "ingresar_a_stock", "stock_entradas", compra_id, f"{len(lineas)} ítems, neto {total}")
+
+
+def ingresar_a_stock(con, usuario, compra_id, items):
+    """items: lista de (producto, cantidad, costo_unitario). La suma debe entrar en lo que queda sin asignar."""
+    lineas, total = _preparar_items(items)
     with con.transaccion():
         compra = _compra(con, compra_id)
-        _validar_monto(compra, total)
-        aid = _id("asg")
-        con.execute("""INSERT INTO asignaciones (id, compra_id, destino, venta_id, monto_neto, creado_por)
-                       VALUES (?,?,?,?,?,?)""", [aid, compra_id, "stock", None, total, usuario])
-        for nombre, c, u in lineas:
-            p = con.filas("SELECT id FROM productos WHERE nombre = ?", [nombre])
-            pid = p[0]["id"] if p else _id("prd")
-            if not p:
-                con.execute("INSERT INTO productos (id, nombre, es_prueba) VALUES (?,?,?)",
-                            [pid, nombre, compra["es_prueba"]])
-            con.execute("""INSERT INTO stock_entradas (id, compra_id, producto_id, cantidad, costo_unitario, creado_por)
-                           VALUES (?,?,?,?,?,?)""", [_id("ent"), compra_id, pid, c, u, usuario])
-        _auditar(con, usuario, "ingresar_a_stock", "stock_entradas", compra_id, f"{len(lineas)} ítems, neto {total}")
+        _insertar_stock(con, usuario, compra_id, compra["es_prueba"], lineas, total, compra["sin_asignar"])
     return total
 
 

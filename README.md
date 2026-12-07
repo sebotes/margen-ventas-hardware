@@ -8,7 +8,7 @@ App en Streamlit para saber cuánto se gana realmente en cada venta de hardware.
 - **Compra** (estado derivado): `sin_destino` → `parcial` → `stock_abierto` → `consolidada` (cuando el 100 % del neto está asignado y sin saldo de stock). Toda compra lleva proveedor y comprobante; no se repite la misma factura.
 - **Stock = factura abierta**: se carga con sus ítems y cada salida descuenta de la factura más vieja con el costo de esa factura. No se puede vender más de lo que hay.
 - **Venta**: `pendiente_de_compra` (hasta 15 días) → `sin_compra` (alerta) → `con_costo` → `consolidada`. Consolidar es un acto explícito de una persona y queda registrado con su email.
-- **Carga de compras:** se sube la foto o el PDF de la factura, se lee sola y los campos aparecen precargados; hay que marcar que se revisaron contra la factura. El archivo queda guardado junto a la compra. El formulario manual sigue disponible.
+- **Carga de compras:** se sube la foto o el PDF de la factura, se lee sola y los campos aparecen precargados; hay que marcar que se revisaron contra la factura. También se leen los ítems (producto, cantidad y costo unitario neto): al confirmar, la compra entra sola a Stock, por ítem y con su costo unitario, y se ve en la pestaña Stock sin pasos extra. Si no hay ítems, queda como compra sin destino para asignarla a una venta. El archivo queda guardado junto a la compra. El formulario manual sigue disponible.
 - Control **solo hacia adelante**: hay una fecha de corte (`FECHA_CORTE` en `servicio.py`). Antes de esa fecha solo se admiten datos marcados como prueba (`es_prueba`), que se borran con `limpiar_pruebas.py`.
 - `v_alertas` marca todo lo que no cierra (compras sin destino, ventas sin compra, márgenes negativos, stock que no cuadra).
 
@@ -23,7 +23,7 @@ App en Streamlit para saber cuánto se gana realmente en cada venta de hardware.
 | `auth.py`, `usuarios.py` | Login propio (email y contraseña con PBKDF2-SHA256, bloqueo a los 5 fallos en 15 minutos) y administración de usuarios. |
 | `db.py` | DuckDB local si no hay `DATABASE_URL`; Postgres si la hay (se lee del entorno o de un `.env` local). |
 | `aplicar_schema.py`, `limpiar_pruebas.py` | Aplican el esquema en Postgres y borran los datos de prueba. |
-| `tests.py` | 67 pruebas de las reglas, el login y la lectura de facturas. Usan siempre una base temporal (DuckDB), nunca `DATABASE_URL`. |
+| `tests.py` | 81 pruebas de las reglas, el login y la lectura de facturas. Usan siempre una base temporal (DuckDB), nunca `DATABASE_URL`. |
 
 ## Uso local
 

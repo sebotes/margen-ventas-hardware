@@ -61,6 +61,7 @@ cB = s.crear_compra(con, U, hoy - timedelta(days=2), "Proveedor B", "B-2", "6000
 s.ingresar_a_stock(con, U, cA, [("Mouse  Logitech M170", "10", "1000")])
 s.ingresar_a_stock(con, U, cB, [("mouse logitech m170", "5", "1200")])
 chequear("productos normalizados (uno solo)", una("SELECT COUNT(*) n FROM productos")["n"] == 1)
+chequear("el nombre del producto queda en mayúsculas", una("SELECT nombre FROM productos")["nombre"] == "MOUSE LOGITECH M170")
 chequear("compra de stock abierta", una("SELECT estado FROM v_compras_estado WHERE id=?", [cA])["estado"] == "stock_abierto")
 v2 = s.crear_venta(con, U, hoy, "Cliente Dos", "20000", es_prueba=True)
 partes = s.salida_stock(con, U, v2, "Mouse Logitech M170", "12")

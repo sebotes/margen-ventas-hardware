@@ -22,7 +22,7 @@ def cantidad(x):
 
 
 def nombre_producto(txt):
-    n = re.sub(r"\s+", " ", (txt or "").strip().lower())
+    n = re.sub(r"\s+", " ", (txt or "").strip().upper())
     if not n:
         raise ErrorRegla("El producto necesita un nombre.")
     return n

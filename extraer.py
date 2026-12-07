@@ -50,8 +50,9 @@ Reglas:
 - Importes: texto con punto decimal, sin separador de miles ni símbolo de moneda, por ejemplo 123456.78.
 - neto: importe neto gravado (suma de los netos gravados si hay varias alícuotas). iva: suma de todo el IVA discriminado.
   otros_importes: percepciones, impuestos internos, no gravado o exento, si los hay (suma). total: importe total impreso.
-- items: un elemento por renglón de producto de la factura, en el mismo orden. descripcion tal como figura (con marca y
-  modelo si los trae). cantidad: unidades del renglón. costo_unitario: precio unitario NETO del renglón, antes de IVA y
+- items: un elemento por renglón de producto de la factura, en el mismo orden. descripcion: nombre corto y claro del producto, en este orden: tipo de producto, capacidad o
+  especificaciones principales y marca (por ejemplo "Memoria SODIMM DDR4 8 GB 3200 MHz Hiksemi"). NO incluyas códigos de fabricante,
+  números de parte, SKU ni códigos internos del proveedor (por ejemplo HSC408S32Z1), ni repitas un dato que ya dijiste. cantidad: unidades del renglón. costo_unitario: precio unitario NETO del renglón, antes de IVA y
   ya con la bonificación del renglón si la tiene (es decir, el importe neto del renglón dividido la cantidad).
   No incluyas como ítems fletes, seguros, descuentos globales ni impuestos: esos no son productos. Si no se ven los
   renglones, items = [].

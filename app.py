@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 import auth
-import clientes
+import facturas
 import db
 import extraer as ex
 import servicio as s
@@ -85,7 +85,7 @@ def consulta(sql, extra=()):
 
 
 st.title("Margen real por venta de hardware")
-tabs = st.tabs(["Compras", "Ventas", "Asignar costo", "Stock", "Consolidar", "Alertas", "Auditoría"])
+tabs = st.tabs(["Compras", "Stock", "Consolidar", "Alertas", "Auditoría"])
 
 # ---------------------------------------------------------------- Compras
 with tabs[0]:
@@ -172,104 +172,67 @@ with tabs[0]:
                              FROM v_compras_estado WHERE es_prueba = ? ORDER BY fecha DESC, proveedor"""),
                  width='stretch', hide_index=True)
 
-# ---------------------------------------------------------------- Ventas
-with tabs[1]:
-    _sync = clientes.ultima_sincronizacion(con)
-    st.caption(f"Clientes de Wispro (zonas Sequre y Hosting) sincronizados: {_sync:%d/%m/%Y %H:%M}" if _sync
-               else "Todavía no hay clientes sincronizados desde Wispro: no se pueden cargar ventas.")
-    with st.form("venta", clear_on_submit=True):
-        st.subheader("Nueva venta (con hardware)")
-        c = st.columns(4)
-        v_fecha = c[0].date_input("Fecha", value=date.today(), key="vf")
-        lista_cli = clientes.activos(con)
-        v_cli = c[1].selectbox("Cliente (de Wispro)", [x["id"] for x in lista_cli], index=None,
-                               format_func=lambda i: next(x["nombre"] for x in lista_cli if x["id"] == i),
-                               placeholder="Elegí un cliente" if lista_cli else "Sin clientes: falta sincronizar")
-        v_desc = c[2].text_input("Descripción")
-        v_neto = c[3].number_input("Neto (precio sin IVA)", min_value=0.0, step=0.01, format="%.2f", key="vn")
-        c = st.columns(2)
-        v_tipo = c[0].selectbox("Factura tipo (si ya está facturada)", ["", "A", "B", "C"])
-        v_num = c[1].text_input("Factura número (vacío si todavía no se factura)")
-        if st.form_submit_button("Guardar venta"):
-            accion("Venta guardada.", s.crear_venta, v_fecha, v_cli, v_neto, descripcion=v_desc,
-                   factura_tipo=v_tipo or None, factura_numero=v_num, es_prueba=prueba)
-    abiertas = consulta("SELECT id, cliente, neto FROM v_margen_venta WHERE es_prueba = ? AND facturacion = 'abierta' ORDER BY fecha")
-    if not abiertas.empty:
-        with st.form("facturar"):
-            st.subheader("Marcar una venta como facturada")
-            c = st.columns(3)
-            sel = c[0].selectbox("Venta abierta", abiertas["id"], format_func=lambda i: f"{i} · {abiertas.set_index('id').loc[i, 'cliente']}")
-            t = c[1].selectbox("Tipo", ["A", "B", "C"], key="ft")
-            n = c[2].text_input("Número")
-            if st.form_submit_button("Facturar"):
-                accion("Venta facturada.", s.facturar_venta, sel, t, n)
-    st.dataframe(consulta("""SELECT id, fecha, cliente, facturacion, neto, costo_directo, costo_stock, margen,
-                                    margen_pct, estado_consolidacion, dias
-                             FROM v_margen_venta WHERE es_prueba = ? ORDER BY fecha DESC"""),
-                 width='stretch', hide_index=True)
-
-# ---------------------------------------------------------------- Asignar costo
-with tabs[2]:
-    pend = consulta("""SELECT id, proveedor, comprobante, sin_asignar FROM v_compras_estado
-                       WHERE es_prueba = ? AND estado IN ('sin_destino', 'parcial') ORDER BY fecha""")
-    if pend.empty:
-        st.info("No hay compras sin destino.")
-    else:
-        ref = pend.set_index("id")
-        cid = st.selectbox("Compra", pend["id"], format_func=lambda i: f"{ref.loc[i,'proveedor']} {ref.loc[i,'comprobante']} · sin asignar {ref.loc[i,'sin_asignar']}")
-        falta = float(ref.loc[cid, "sin_asignar"])
-        a, b = st.columns(2)
-        with a:
-            ventas = consulta("SELECT id, cliente FROM v_margen_venta WHERE es_prueba = ? AND consolidada_el IS NULL ORDER BY fecha DESC")
-            with st.form("a_venta"):
-                st.subheader("A una venta")
-                vsel = st.selectbox("Venta", ventas["id"] if not ventas.empty else [],
-                                    format_func=lambda i: f"{i} · {ventas.set_index('id').loc[i, 'cliente']}")
-                monto = st.number_input("Monto neto", min_value=0.0, value=falta, step=0.01, format="%.2f")
-                if st.form_submit_button("Asignar a la venta"):
-                    accion("Costo asignado a la venta.", s.asignar_a_venta, cid, vsel, monto)
-        with b:
-            st.subheader("A stock (factura abierta)")
-            st.caption("Un renglón por ítem, con el costo unitario neto de la factura.")
-            tabla = st.data_editor(pd.DataFrame({"producto": [""], "cantidad": [1.0], "costo_unitario": [0.0]}),
-                                   num_rows="dynamic", width='stretch', key="items")
-            if st.button("Ingresar a stock"):
-                items = [(r.producto, r.cantidad, r.costo_unitario) for r in tabla.itertuples() if str(r.producto).strip()]
-                accion("Factura ingresada a stock.", s.ingresar_a_stock, cid, items)
-
 # ---------------------------------------------------------------- Stock
-with tabs[3]:
+with tabs[1]:
     saldo = consulta("""SELECT fecha_compra, proveedor, comprobante, producto, cantidad, saldo, costo_unitario, valor_saldo
                         FROM v_stock_saldo WHERE es_prueba = ? ORDER BY fecha_compra, producto""")
     st.subheader("Stock en mano (por factura)")
+    st.caption("La compra entra acá sola al cargarla. El costo sale de la factura más vieja con saldo, en el momento de consolidar.")
     st.dataframe(saldo[saldo["saldo"] > 0] if not saldo.empty else saldo, width='stretch', hide_index=True)
-    ventas = consulta("SELECT id, cliente FROM v_margen_venta WHERE es_prueba = ? AND consolidada_el IS NULL ORDER BY fecha DESC")
-    prods = consulta("SELECT DISTINCT producto FROM v_stock_saldo WHERE es_prueba = ? AND saldo > 0 ORDER BY producto")
-    with st.form("salida"):
-        st.subheader("Sacar de stock para una venta")
-        c = st.columns(3)
-        sv = c[0].selectbox("Venta", ventas["id"] if not ventas.empty else [],
-                            format_func=lambda i: f"{i} · {ventas.set_index('id').loc[i, 'cliente']}", key="sv")
-        sp = c[1].selectbox("Producto", prods["producto"] if not prods.empty else [])
-        sc = c[2].number_input("Cantidad", min_value=0.0, value=1.0, step=1.0, format="%.3f")
-        if st.form_submit_button("Descontar del stock"):
-            accion("Salida registrada.", s.salida_stock, sv, sp, sc)
 
 # ---------------------------------------------------------------- Consolidar
-with tabs[4]:
-    listas = consulta("""SELECT id, fecha, cliente, neto, costo_directo, costo_stock, margen, margen_pct, dias
-                         FROM v_margen_venta WHERE es_prueba = ? AND estado_consolidacion = 'con_costo' ORDER BY fecha""")
-    st.caption("Consolidar es declarar que ya están TODOS los costos de la venta. Queda registrado con tu email.")
-    if listas.empty:
-        st.info("No hay ventas con costo para consolidar.")
-    else:
-        st.dataframe(listas, width='stretch', hide_index=True)
-        csel = st.selectbox("Venta a consolidar", listas["id"])
-        if st.button("Consolidar venta"):
-            accion("Venta consolidada.", s.consolidar_venta, csel)
+with tabs[2]:
+    st.caption("Del lado izquierdo, las facturas de venta de Wispro; del derecho, el stock. Al consolidar queda el margen, "
+               "registrado con tu email, y no se modifica más.")
+    sync = con.filas("SELECT MAX(sincronizado_el) AS t FROM facturas_wispro")[0]["t"]
+    st.caption(f"Facturas de Wispro sincronizadas: {sync:%d/%m/%Y %H:%M}" if sync
+               else "Todavía no hay facturas sincronizadas desde Wispro.")
+    pend = [f for f in facturas.pendientes(con)]
+    izq, der = st.columns([3, 2])
+    with izq:
+        st.subheader("Facturas por consolidar")
+        if not pend:
+            st.info("No hay facturas pendientes.")
+            fsel = None
+        else:
+            fsel = st.selectbox("Factura", [f["id"] for f in pend], key="cf",
+                                format_func=lambda i: next(f"{f['emitida']:%d/%m} · {f['cliente']} · {f['numero']} · ${f['neto']:,.2f}"
+                                                           for f in pend if f["id"] == i))
+            fx = next(f for f in pend if f["id"] == fsel)
+            st.write(f"**Neto:** ${fx['neto']:,.2f}  ·  **Detalle:** {fx['detalle'] or '—'}")
+    with der:
+        st.subheader("Stock entregado")
+        prods = consulta("""SELECT producto, SUM(saldo) AS saldo FROM v_stock_saldo
+                            WHERE es_prueba = ? AND saldo > 0 GROUP BY producto ORDER BY producto""")
+        if prods.empty:
+            st.info("No hay stock: cargá primero la compra.")
+        base = pd.DataFrame({"producto": pd.Series(dtype="str"), "cantidad": pd.Series(dtype="float")})
+        ent = st.data_editor(base, num_rows="dynamic", width='stretch', key="ent",
+                             column_config={"producto": st.column_config.SelectboxColumn(
+                                 "Producto", options=list(prods["producto"]) if not prods.empty else [], required=True),
+                                 "cantidad": st.column_config.NumberColumn("Cantidad", min_value=0.0, step=1.0, format="%.3f")})
+    salidas = [(r.producto, r.cantidad) for r in ent.itertuples() if r.producto and r.cantidad and r.cantidad > 0]
+    if fsel and salidas:
+        try:
+            costo = s.costo_fifo(con, salidas, prueba)
+            margen = s.dinero(fx["neto"]) - costo
+            m = st.columns(3)
+            m[0].metric("Neto de la factura", f"${s.dinero(fx['neto']):,.2f}")
+            m[1].metric("Costo del stock", f"${costo:,.2f}")
+            m[2].metric("Margen", f"${margen:,.2f}", f"{margen / s.dinero(fx['neto']) * 100:,.1f}%" if fx["neto"] else None)
+            if st.button("Consolidar venta", type="primary"):
+                accion("Venta consolidada.", s.consolidar_factura, fsel, salidas, prueba)
+        except s.ErrorRegla as e:
+            st.error(str(e))
+    if fsel and st.button("Esta factura no lleva hardware (descartar)"):
+        accion("Factura descartada.", facturas.descartar, fsel)
+    st.subheader("Ventas consolidadas")
+    st.dataframe(consulta("""SELECT id, fecha, cliente, neto, costo_directo, costo_stock, margen, margen_pct, consolidada_por
+                             FROM v_margen_venta WHERE es_prueba = ? AND consolidada_el IS NOT NULL ORDER BY fecha DESC"""),
+                 width='stretch', hide_index=True)
 
 # ---------------------------------------------------------------- Alertas / Auditoría
-with tabs[5]:
+with tabs[3]:
     al = consulta("SELECT alerta, registro, tabla, monto, dias, detalle FROM v_alertas WHERE es_prueba = ? ORDER BY dias DESC")
     if al.empty:
         st.success("Todo cierra: no hay alertas.")
@@ -277,6 +240,6 @@ with tabs[5]:
         st.dataframe(al.groupby("alerta").size().rename("cantidad").reset_index(), hide_index=True)
         st.dataframe(al, width='stretch', hide_index=True)
 
-with tabs[6]:
+with tabs[4]:
     st.dataframe(con.df("SELECT ts, usuario, accion, tabla, registro_id, detalle FROM auditoria ORDER BY ts DESC LIMIT 300"),
                  width='stretch', hide_index=True)

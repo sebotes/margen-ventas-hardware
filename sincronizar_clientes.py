@@ -50,7 +50,7 @@ def main(aplicar):
             continue
         filas.append({"id": c.get("public_id") or c.get("id"), "nombre": c.get("name"),
                       "cuit": c.get("taxpayer_identification_number"), "email": c.get("email"),
-                      "zona": c.get("zone_name")})
+                      "zona": c.get("zone_name"), "wispro_id": c.get("id")})
     print(f"Wispro: {len(todos)} clientes en total. Zonas vistas: {zonas_vistas}")
     print(f"Entran {len(filas)} (zonas Sequre y Hosting); excluidos por 'NO USAR': {excluidos}.")
     if not filas:

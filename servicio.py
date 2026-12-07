@@ -199,35 +199,93 @@ def ingresar_a_stock(con, usuario, compra_id, items):
     return total
 
 
-def salida_stock(con, usuario, venta_id, producto, cant):
-    """Descuenta de la factura abierta más vieja primero, con el costo de esa factura."""
+def _lotes(con, nombre, es_prueba):
+    return con.filas("""SELECT entrada_id, saldo, costo_unitario FROM v_stock_saldo
+                        WHERE producto = ? AND saldo > 0 AND es_prueba = ?
+                        ORDER BY fecha_compra, entrada_id""", [nombre, es_prueba])
+
+
+def _tomar(lotes, nombre, cant):
+    """Reparte la cantidad entre las facturas abiertas, la más vieja primero. Devuelve [(entrada_id, cantidad, costo_unitario)]."""
+    disponible = sum((Decimal(l["saldo"]) for l in lotes), Decimal("0"))
+    if disponible < cant:
+        raise ErrorRegla(f"Hay {disponible} de '{nombre}' en stock y se piden {cant}: "
+                         "no se puede vender lo que no se compró. Revisá si falta cargar una compra.")
+    falta, partes = cant, []
+    for l in lotes:
+        toma = min(Decimal(l["saldo"]), falta)
+        partes.append((l["entrada_id"], toma, dinero(l["costo_unitario"])))
+        falta -= toma
+        if falta <= 0:
+            break
+    return partes
+
+
+def costo_fifo(con, salidas, es_prueba):
+    """Costo de sacar de stock sin escribir nada. salidas: lista de (producto, cantidad). Devuelve el costo total."""
+    total = Decimal("0")
+    for prod, cant in salidas:
+        c, nombre = cantidad(cant), nombre_producto(prod)
+        if c <= 0:
+            raise ErrorRegla("La cantidad debe ser mayor a cero.")
+        total += sum((dinero(q * u) for _, q, u in _tomar(_lotes(con, nombre, es_prueba), nombre, c)), Decimal("0"))
+    return total
+
+
+def _salir(con, usuario, venta_id, es_prueba, producto, cant):
+    """Dentro de una transacción abierta: descuenta de la factura abierta más vieja primero, con el costo de esa factura."""
     cant, nombre = cantidad(cant), nombre_producto(producto)
     if cant <= 0:
         raise ErrorRegla("La cantidad debe ser mayor a cero.")
+    partes = _tomar(_lotes(con, nombre, es_prueba), nombre, cant)
+    for entrada_id, toma, costo in partes:
+        con.execute("""INSERT INTO stock_salidas (id, venta_id, entrada_id, cantidad, costo_unitario, creado_por)
+                       VALUES (?,?,?,?,?,?)""", [_id("sal"), venta_id, entrada_id, toma, costo, usuario])
+    detalle = [f"{toma} a {costo}" for _, toma, costo in partes]
+    _auditar(con, usuario, "salida_stock", "stock_salidas", venta_id, f"{nombre}: " + "; ".join(detalle))
+    return detalle
+
+
+def salida_stock(con, usuario, venta_id, producto, cant):
     with con.transaccion():
         venta = _venta(con, venta_id)
         if venta["consolidada_el"] is not None:
             raise ErrorRegla("La venta ya está consolidada.")
-        lotes = con.filas("""SELECT entrada_id, saldo, costo_unitario FROM v_stock_saldo
-                             WHERE producto = ? AND saldo > 0 AND es_prueba = ?
-                             ORDER BY fecha_compra, entrada_id""", [nombre, venta["es_prueba"]])
-        disponible = sum((Decimal(l["saldo"]) for l in lotes), Decimal("0"))
-        if disponible < cant:
-            raise ErrorRegla(f"Hay {disponible} de '{nombre}' en stock y se piden {cant}: "
-                             "no se puede vender lo que no se compró. Revisá si falta cargar una compra.")
-        falta, partes = cant, []
-        for l in lotes:
-            toma = min(Decimal(l["saldo"]), falta)
-            sid = _id("sal")
-            con.execute("""INSERT INTO stock_salidas (id, venta_id, entrada_id, cantidad, costo_unitario, creado_por)
-                           VALUES (?,?,?,?,?,?)""",
-                        [sid, venta_id, l["entrada_id"], toma, dinero(l["costo_unitario"]), usuario])
-            partes.append(f"{toma} a {dinero(l['costo_unitario'])}")
-            falta -= toma
-            if falta <= 0:
-                break
-        _auditar(con, usuario, "salida_stock", "stock_salidas", venta_id, f"{nombre}: " + "; ".join(partes))
-    return partes
+        return _salir(con, usuario, venta_id, venta["es_prueba"], producto, cant)
+
+
+def consolidar_factura(con, usuario, factura_id, salidas, es_prueba=False):
+    """Une una factura de Wispro con el stock entregado y la consolida, todo en un paso.
+    salidas: lista de (producto, cantidad). Si algo falla no queda nada. Devuelve el margen de la venta."""
+    if not salidas:
+        raise ErrorRegla("Elegí al menos un producto de stock.")
+    with con.transaccion():
+        f = con.filas("SELECT * FROM facturas_wispro WHERE id = ?", [factura_id])
+        if not f:
+            raise ErrorRegla("No existe esa factura.")
+        f = f[0]
+        if f["venta_id"]:
+            raise ErrorRegla("Esa factura ya está consolidada.")
+        if f["descartada_el"] is not None:
+            raise ErrorRegla("Esa factura fue descartada (sin hardware).")
+        fecha = f["emitida"].date() if hasattr(f["emitida"], "date") else f["emitida"]
+        _chequear_fecha(fecha, es_prueba)
+        cli = con.filas("SELECT nombre FROM clientes WHERE id = ?", [f["cliente_id"]])[0]["nombre"]
+        pref = ("VP" if es_prueba else "V") + str(fecha.year)
+        n = con.filas("SELECT COUNT(*) AS n FROM ventas WHERE id LIKE ?", [pref + "-%"])[0]["n"] + 1
+        vid = f"{pref}-{n:04d}"
+        con.execute("""INSERT INTO ventas (id, fecha, cliente, cliente_id, descripcion, neto, facturacion, factura_tipo,
+                       factura_numero, es_prueba, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    [vid, fecha, cli, f["cliente_id"], (f["detalle"] or None), dinero(f["neto"]), "facturada",
+                     f["tipo"], f["numero"], es_prueba, usuario])
+        for prod, cant in salidas:
+            _salir(con, usuario, vid, es_prueba, prod, cant)
+        v = con.filas("SELECT * FROM v_margen_venta WHERE id = ?", [vid])[0]
+        con.execute("UPDATE ventas SET consolidada_por = ?, consolidada_el = ? WHERE id = ?", [usuario, datetime.now(), vid])
+        con.execute("UPDATE facturas_wispro SET venta_id = ? WHERE id = ?", [vid, factura_id])
+        _auditar(con, usuario, "consolidar_factura", "ventas", vid,
+                 f"factura {f['numero']} neto {v['neto']} margen {Decimal(v['margen']):.2f}")
+    return v
 
 
 def consolidar_venta(con, usuario, venta_id):

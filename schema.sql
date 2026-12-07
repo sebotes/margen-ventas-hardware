@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS productos (
 
 -- Clientes: copia de los de Wispro (los carga sincronizar_clientes.py). Una venta solo se carga a un cliente de esta tabla.
 CREATE TABLE IF NOT EXISTS clientes (
-    id              TEXT PRIMARY KEY,        -- id del cliente en Wispro
+    id              TEXT PRIMARY KEY,        -- id público del cliente en Wispro
+    wispro_id       TEXT,                    -- UUID del cliente en Wispro (las facturas lo referencian)
     nombre          TEXT NOT NULL,
     cuit            TEXT,
     email           TEXT,
@@ -35,6 +36,24 @@ CREATE TABLE IF NOT EXISTS ventas (
     creado_por     TEXT NOT NULL,
     creado_el      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (factura_tipo, factura_numero)
+);
+
+-- Facturas de venta traídas de Wispro (las carga sincronizar_facturas.py; nunca a mano).
+-- Se consolidan contra stock (servicio.consolidar_factura) o se descartan ("sin hardware").
+CREATE TABLE IF NOT EXISTS facturas_wispro (
+    id              TEXT PRIMARY KEY,        -- UUID de la factura en Wispro
+    numero          TEXT NOT NULL,
+    tipo            TEXT,
+    emitida         DATE NOT NULL,
+    cliente_id      TEXT NOT NULL REFERENCES clientes(id),
+    neto            NUMERIC(14,2) NOT NULL,
+    estado          TEXT,
+    detalle         TEXT,                    -- descripciones de los renglones
+    recurrente      BOOLEAN NOT NULL DEFAULT FALSE,  -- plan, abono u hosting: no es una venta de hardware
+    descartada_por  TEXT,
+    descartada_el   TIMESTAMP,
+    venta_id        TEXT REFERENCES ventas(id),
+    sincronizado_el TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS compras (

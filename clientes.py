@@ -17,13 +17,15 @@ def sincronizar(con, filas, usuario="sincronizacion"):
     previos = {r["id"]: r["activo"] for r in con.filas("SELECT id, activo FROM clientes")}
     with con.transaccion():
         for f in filas:
-            con.execute("""INSERT INTO clientes (id, nombre, cuit, email, zona, activo, sincronizado_el)
-                           VALUES (?,?,?,?,?,TRUE,?)
+            con.execute("""INSERT INTO clientes (id, nombre, cuit, email, zona, wispro_id, activo, sincronizado_el)
+                           VALUES (?,?,?,?,?,?,TRUE,?)
                            ON CONFLICT (id) DO UPDATE SET nombre = excluded.nombre, cuit = excluded.cuit,
+                           wispro_id = excluded.wispro_id,
                            email = excluded.email, zona = excluded.zona, activo = TRUE,
                            sincronizado_el = excluded.sincronizado_el""",
                         [str(f["id"]), str(f["nombre"]).strip(), f.get("cuit") or None, f.get("email") or None,
-                         f.get("zona") or None, ahora])
+                         f.get("zona") or None,
+                         f.get("wispro_id") or None, ahora])
         bajas = [i for i, act in previos.items() if act and i not in set(ids)]
         for i in bajas:
             con.execute("UPDATE clientes SET activo = FALSE, sincronizado_el = ? WHERE id = ?", [ahora, i])

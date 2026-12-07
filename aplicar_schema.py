@@ -11,6 +11,7 @@ def aplicar(con):
         con.execute(open(os.path.join(AQUI, "schema.sql"), encoding="utf-8").read())
         if con.kind == "pg":   # bases creadas antes de la tabla de clientes
             con.execute("ALTER TABLE ventas ADD COLUMN IF NOT EXISTS cliente_id TEXT REFERENCES clientes(id)")
+            con.execute("ALTER TABLE clientes ADD COLUMN IF NOT EXISTS wispro_id TEXT")
 
 
 if __name__ == "__main__":

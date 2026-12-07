@@ -11,6 +11,7 @@ if os.environ.get("TESTS_EN_POSTGRES") != "1":
 import db
 import servicio as s
 import clientes as cl
+import facturas as fa
 
 ruta = os.path.join(tempfile.mkdtemp(), "t.duckdb")
 con = db.conectar(ruta_dev=ruta)
@@ -243,6 +244,48 @@ debe_fallar("cliente dado de baja", s.crear_venta, con, U, hoy, "W2", "100", es_
 debe_fallar("clientes repetidos al sincronizar", cl.sincronizar, con, [{"id": "X", "nombre": "a"}, {"id": "X", "nombre": "b"}])
 cl.sincronizar(con, [{"id": "W1", "nombre": "Cliente Uno SA"}, {"id": "W2", "nombre": "Cliente Dos"}])
 chequear("cliente reactivado vuelve a poder venderse", s.crear_venta(con, U, hoy, "W2", "100", es_prueba=True) is not None)
+
+# ---- facturas de Wispro: consolidar contra stock en un solo paso ----
+chequear("plan y abono son recurrentes", fa.es_recurrente(["Plan de mantenimiento mensual para X (2026-12)", "ABONO MENSUAL DE HOSTING"]))
+chequear("infraestructura no es recurrente", not fa.es_recurrente(["Infraestructura Puestos de trabajo"]))
+chequear("mezcla plan + hardware no es recurrente", not fa.es_recurrente(["Plan de mantenimiento", "Switch POE"]))
+cl.sincronizar(con, [{"id": "W1", "nombre": "Cliente Uno SA", "wispro_id": "uuid-1"}, {"id": "W2", "nombre": "Cliente Dos"}])
+d1 = date(2026, 12, 3)
+fa.sincronizar(con, [
+    {"id": "f1", "numero": "0004-100", "tipo": "B", "emitida": d1, "cliente_id": "W1", "neto": "9000.00", "estado": "pending",
+     "descripciones": ["Infraestructura Puestos de trabajo"]},
+    {"id": "f2", "numero": "0004-101", "tipo": "B", "emitida": d1, "cliente_id": "W1", "neto": "500.00", "estado": "paid",
+     "descripciones": ["Plan de mantenimiento mensual para X"]},
+    {"id": "f3", "numero": "0004-102", "tipo": "A", "emitida": d1, "cliente_id": "W2", "neto": "700.00", "estado": "paid",
+     "descripciones": ["Reparación Notebook"]}])
+chequear("pendientes: solo las no recurrentes", {f["id"] for f in fa.pendientes(con)} == {"f1", "f3"})
+fa.sincronizar(con, [{"id": "f1", "numero": "0004-100", "tipo": "B", "emitida": d1, "cliente_id": "W1", "neto": "9000.00",
+                      "estado": "paid", "descripciones": ["Infraestructura Puestos de trabajo"]}])
+chequear("resincronizar actualiza sin duplicar", una("SELECT COUNT(*) n FROM facturas_wispro")["n"] == 3
+         and una("SELECT estado FROM facturas_wispro WHERE id='f1'")["estado"] == "paid")
+cp = s.crear_compra(con, U, hoy, "Proveedor M", "M-1", "5000", "1050", es_prueba=True,
+                    items=[("SSD 480 GB KINGSTON", 5, "1000")])
+chequear("costo_fifo sin escribir", s.costo_fifo(con, [("ssd 480 gb kingston", 2)], True) == D("2000")
+         and una("SELECT saldo FROM v_stock_saldo WHERE compra_id = ?", [cp])["saldo"] == D("5"))
+debe_fallar("consolidar sin productos", s.consolidar_factura, con, U, "f1", [], True)
+antes = una("SELECT COUNT(*) n FROM ventas")["n"]
+debe_fallar("consolidar más stock del que hay", s.consolidar_factura, con, U, "f1", [("SSD 480 GB KINGSTON", 9)], True)
+chequear("falla sin dejar restos (venta ni salidas)", una("SELECT COUNT(*) n FROM ventas")["n"] == antes
+         and una("SELECT saldo FROM v_stock_saldo WHERE compra_id = ?", [cp])["saldo"] == D("5")
+         and una("SELECT venta_id FROM facturas_wispro WHERE id='f1'")["venta_id"] is None)
+debe_fallar("producto inexistente", s.consolidar_factura, con, U, "f1", [("NO EXISTE", 1)], True)
+v = s.consolidar_factura(con, U, "f1", [("SSD 480 GB KINGSTON", 3)], True)
+chequear("margen = neto - costo del stock", D(str(v["margen"])) == D("6000"), str(v["margen"]))
+chequear("la venta queda consolidada con el usuario", una("SELECT consolidada_por FROM ventas WHERE id = ?", [v["id"]])["consolidada_por"] == U)
+chequear("el stock baja", una("SELECT saldo FROM v_stock_saldo WHERE compra_id = ?", [cp])["saldo"] == D("2"))
+chequear("la factura queda ligada a la venta", una("SELECT venta_id FROM facturas_wispro WHERE id='f1'")["venta_id"] == v["id"])
+debe_fallar("consolidar dos veces la misma factura", s.consolidar_factura, con, U, "f1", [("SSD 480 GB KINGSTON", 1)], True)
+chequear("ya no aparece como pendiente", {f["id"] for f in fa.pendientes(con)} == {"f3"})
+fa.descartar(con, U, "f3")
+chequear("descartar la saca de pendientes", fa.pendientes(con) == [])
+debe_fallar("consolidar una descartada", s.consolidar_factura, con, U, "f3", [("SSD 480 GB KINGSTON", 1)], True)
+debe_fallar("descartar una consolidada", fa.descartar, con, U, "f1")
+debe_fallar("antes del corte en modo real", s.consolidar_factura, con, U, "f2", [("SSD 480 GB KINGSTON", 1)], False)
 
 print("\nFALLARON:" if fallas else "\nTodo OK", fallas or "")
 raise SystemExit(1 if fallas else 0)
